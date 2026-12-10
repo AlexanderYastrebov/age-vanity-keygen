@@ -12,15 +12,25 @@ import (
 	"sync/atomic"
 	"time"
 
+	"filippo.io/hpke"
+
 	"github.com/AlexanderYastrebov/age-vanity-keygen/internal/bech32"
 	"github.com/AlexanderYastrebov/vanity25519"
 )
 
-type x25519identity struct {
-	key      *ecdh.PrivateKey
+type identity interface {
+	String() string
+	Recipient() string
+}
+
+type timing struct {
 	prefix   string
 	elapsed  time.Duration
 	attempts uint64
+}
+
+type x25519identity struct {
+	key *ecdh.PrivateKey
 }
 
 // Recipient returns the public X25519Recipient value corresponding to i.
@@ -38,33 +48,15 @@ func (i *x25519identity) String() string {
 // generateX25519Identity randomly generates a new X25519Identity with recipient prefix.
 // prefix can not contain character '1'. It is transformed to lower case,
 // characters 'b', 'i' and 'o' are replaced for '6', '7' and '0' respectively.
-func generateX25519Identity(prefix string) (*x25519identity, error) {
-	if len(prefix) == 0 {
-		return nil, fmt.Errorf("empty prefix")
-	}
-
-	prefix = strings.ToLower(prefix)
-	prefix = strings.TrimPrefix(prefix, "age1")
-	if strings.Contains(prefix, "1") {
-		return nil, fmt.Errorf("prefix can not contain \"1\"")
-	}
-	// map bech32 missing [bio] into [670]
-	prefix = strings.ReplaceAll(prefix, "b", "6")
-	prefix = strings.ReplaceAll(prefix, "i", "7")
-	prefix = strings.ReplaceAll(prefix, "o", "0")
-	prefix = "age1" + prefix
-
-	hrp, prefixBytes, bits, err := bech32.DecodePrefix(prefix)
+func generateX25519Identity(prefix string) (identity, *timing, error) {
+	prefix, prefixBytes, bits, err := decodePrefix("age", prefix)
 	if err != nil {
-		return nil, fmt.Errorf("malformed public key prefix: %w", err)
-	}
-	if hrp != "age" {
-		return nil, fmt.Errorf("malformed public key prefix human-readable part: %q", hrp)
+		return nil, nil, err
 	}
 
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	start := time.Now()
@@ -73,13 +65,39 @@ func generateX25519Identity(prefix string) (*x25519identity, error) {
 
 	vk, err := vanity25519.Add(k.Bytes(), offset)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	k, _ = ecdh.X25519().NewPrivateKey(vk)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &x25519identity{k, prefix, elapsed, attempts}, nil
+	return &x25519identity{k}, &timing{prefix, elapsed, attempts}, nil
+}
+
+func decodePrefix(hrp, prefix string) (string, []byte, int, error) {
+	if len(prefix) == 0 {
+		return "", nil, 0, fmt.Errorf("empty prefix")
+	}
+
+	prefix = strings.ToLower(prefix)
+	prefix = strings.TrimPrefix(prefix, hrp+"1")
+	if strings.Contains(prefix, "1") {
+		return "", nil, 0, fmt.Errorf("prefix can not contain \"1\"")
+	}
+	// map bech32 missing [bio] into [670]
+	prefix = strings.ReplaceAll(prefix, "b", "6")
+	prefix = strings.ReplaceAll(prefix, "i", "7")
+	prefix = strings.ReplaceAll(prefix, "o", "0")
+	prefix = hrp + "1" + prefix
+
+	phrp, prefixBytes, bits, err := bech32.DecodePrefix(prefix)
+	if err != nil {
+		return "", nil, 0, fmt.Errorf("malformed public key prefix: %w", err)
+	}
+	if phrp != hrp {
+		return "", nil, 0, fmt.Errorf("malformed public key prefix human-readable part: %q", phrp)
+	}
+	return prefix, prefixBytes, bits, nil
 }
 
 func searchParallel(startPublicKey []byte, test func([]byte) bool) (*big.Int, uint64) {
@@ -109,4 +127,62 @@ func randBigInt() *big.Int {
 	var buf [8]byte
 	rand.Read(buf[:])
 	return new(big.Int).SetBytes(buf[:])
+}
+
+type hybridIdentity struct {
+	key hpke.PrivateKey
+}
+
+// Recipient returns the public HybridRecipient value corresponding to i.
+func (i *hybridIdentity) Recipient() string {
+	s, _ := bech32.Encode("age1pq", i.key.PublicKey().Bytes())
+	return s
+}
+
+// String returns the Bech32 private key encoding of i.
+func (i *hybridIdentity) String() string {
+	b, _ := i.key.Bytes()
+	s, _ := bech32.Encode("AGE-SECRET-KEY-PQ-", b)
+	return strings.ToUpper(s)
+}
+
+func generateHybridIdentity(prefix string) (identity, *timing, error) {
+	prefix, _, _, err := decodePrefix("age1pq", prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	start := time.Now()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var attemptsTotal atomic.Uint64
+	var result atomic.Pointer[hpke.PrivateKey]
+
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			var attempts uint64
+			for ctx.Err() == nil {
+				attempts++
+				k, err := hpke.MLKEM768X25519().GenerateKey()
+				if err != nil {
+					continue
+				}
+
+				s, _ := bech32.Encode("age1pq", k.PublicKey().Bytes())
+				if strings.HasPrefix(s, prefix) {
+					result.CompareAndSwap(nil, &k)
+					cancel()
+					break
+				}
+			}
+			attemptsTotal.Add(attempts)
+		})
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+
+	return &hybridIdentity{*result.Load()}, &timing{prefix, elapsed, attemptsTotal.Load()}, nil
 }
