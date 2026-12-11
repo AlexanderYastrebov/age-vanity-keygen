@@ -48,6 +48,38 @@ func TestPrefixGeneratorReuse(t *testing.T) {
 	}
 }
 
+func TestValidPrefix(t *testing.T) {
+	// Real keys must always be valid prefixes of themselves for any bit length.
+	g := NewPrefixGenerator(16)
+	for i := range uint64(50) {
+		g.Generate(testSeed(i))
+		for bits := 0; bits <= 16*8; bits++ {
+			if !ValidPrefix(g.Bytes, bits) {
+				t.Fatalf("seed %d: key prefix %x rejected for bits=%d", i, g.Bytes, bits)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		prefix []byte
+		bits   int
+		valid  bool
+	}{
+		{nil, 0, true},
+		{[]byte{0xef, 0x7b, 0xd0}, 15, true},  // age1pq1aaa
+		{[]byte{0xef, 0x7b, 0xd0}, 20, false}, // age1pq1aaaa: coefficient 1 is at least 0xd07 >= q
+		{[]byte{0x01, 0x0d}, 16, false},       // coefficient 0 is 0xd01 == q
+		{[]byte{0x00, 0x0d}, 16, true},        // coefficient 0 is 0xd00 == q-1
+		{[]byte{0x00, 0x0d}, 12, true},        // only 8 bits of coefficient 0 known...
+		{[]byte{0x00, 0xf0}, 12, true},        // ...so unknown bits can be zeroed
+		{[]byte{0xff}, 8, true},               // coefficient 0 low 8 bits only
+	} {
+		if got := ValidPrefix(tc.prefix, tc.bits); got != tc.valid {
+			t.Errorf("ValidPrefix(%x, %d) = %v, want %v", tc.prefix, tc.bits, got, tc.valid)
+		}
+	}
+}
+
 func TestPrefixGeneratorNoAllocs(t *testing.T) {
 	g := NewPrefixGenerator(8)
 	seed := testSeed(1)

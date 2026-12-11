@@ -46,6 +46,32 @@ type PrefixGenerator struct {
 	out [MaxPrefixSize + 3]byte
 }
 
+// ValidPrefix reports whether any ML-KEM-768 encapsulation key can start with
+// the given bit prefix (the first bits bits of prefix, most significant bit first).
+//
+// The encapsulation key encodes 12-bit coefficients (little-endian packed) that are
+// always reduced modulo q = 3329, so e.g. a coefficient can not be 0xD01 or above.
+// A search for a prefix that fixes a coefficient to such value never terminates.
+func ValidPrefix(prefix []byte, bits int) bool {
+	bits = min(bits, len(prefix)*8)
+	for i := 0; i < n && 12*i < bits; i++ {
+		// Smallest value of coefficient i consistent with the known bits.
+		var v uint16
+		for b := range 12 {
+			p := 12*i + b // bit position in the little-endian encoding
+			byteIdx, bitPos := p/8, p%8
+			if byteIdx*8+(7-bitPos) >= bits { // unknown bit
+				continue
+			}
+			v |= uint16(prefix[byteIdx]>>bitPos&1) << b
+		}
+		if v >= q {
+			return false
+		}
+	}
+	return true
+}
+
 // NewPrefixGenerator returns a generator for prefixes of n bytes, 1 <= n <= 384.
 func NewPrefixGenerator(n int) *PrefixGenerator {
 	if n < 1 || n > MaxPrefixSize {

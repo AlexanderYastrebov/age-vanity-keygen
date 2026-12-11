@@ -160,6 +160,9 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 	if n > mlkem.MaxPrefixSize {
 		return nil, nil, fmt.Errorf("prefix is too long")
 	}
+	if !mlkem.ValidPrefix(prefixBytes, bits) {
+		return nil, nil, fmt.Errorf("prefix %q is impossible: ML-KEM public key coefficients are below 3329, try a different prefix", prefix)
+	}
 	hasPrefix := vanity25519.HasPrefixBits(prefixBytes, bits)
 
 	start := time.Now()
