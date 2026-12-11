@@ -38,21 +38,15 @@ is printed to standard error. If OUTPUT already exists, it is not overwritten.
 
 Examples:
 
-    $ age-vanity-keygen 2345
-    Found age1pq12345... in 4s after 330196 attempts (75654 attempts/s)
-    # created: 2026-12-10T23:01:22+01:00
-    # public key: age1pq12345c[... 1947 more characters ...]
-    AGE-SECRET-KEY-PQ-1MLTLWF7ZUTWXTDANZQGAZL3T0X2LW85XR0JNAWDQNUQGMJRWQ6UQ0WYXUP
+    $ age-vanity-keygen -o key.txt 23456
+    Found age1pq123456... in 14s after 51031205 attempts (3752894 attempts/s)
+    Public key: age1pq123456[... 1947 more characters ...]
 
     $ age-vanity-keygen -pq=false 23456
     Found age123456... in 0s after 15855390 attempts (43267922 attempts/s)
     # created: 2025-08-18T18:18:18+02:00
     # public key: age123456gpgacec4alqvqnfdacx6djhx98wzwn4l3eh5q5n5ec2evdsfzn7tn
     AGE-SECRET-KEY-1XRTF5T02CR2HEC29RAH29Y46DPHQ7EAPK5EEPYKTFE3682LPWSCS4CXJSX
-
-    $ age-vanity-keygen -o key.txt 23456
-    Found age123456... in 2s after 74446587 attempts (43327977 attempts/s)
-    Public key: age123456l7nurcmk5xfp5009lu65drh2ull7hghpkd0xlp3f4l7vv4sg8fdga
 `
 
 // Version can be set at link time to override debug.BuildInfo.Main.Version,
