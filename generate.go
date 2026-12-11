@@ -15,6 +15,7 @@ import (
 	"filippo.io/hpke"
 
 	"github.com/AlexanderYastrebov/age-vanity-keygen/internal/bech32"
+	"github.com/AlexanderYastrebov/age-vanity-keygen/internal/mlkem"
 	"github.com/AlexanderYastrebov/vanity25519"
 )
 
@@ -152,6 +153,13 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 		return nil, nil, err
 	}
 
+	// The recipient is ML-KEM-768 encapsulation key followed by X25519 public key,
+	// so any practical prefix only depends on the beginning of ML-KEM key (t̂[0]).
+	// Search over the K-PKE key prefix only and skip X25519 completely.
+	n := (bits + 7) / 8
+	if n > mlkem.MaxPrefixSize {
+		return nil, nil, fmt.Errorf("prefix is too long")
+	}
 	hasPrefix := vanity25519.HasPrefixBits(prefixBytes, bits)
 
 	start := time.Now()
@@ -165,6 +173,8 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
+			g := mlkem.NewPrefixGenerator(n)
+
 			seed := make([]byte, 32)
 			rand.Read(seed)
 			incSeed := func() {
@@ -182,12 +192,12 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 				attempts++
 				incSeed()
 
-				k, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
-				if err != nil {
-					continue
-				}
-
-				if hasPrefix(k.PublicKey().Bytes()) {
+				g.Generate(seed)
+				if hasPrefix(g.Bytes) {
+					k, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
+					if err != nil || !hasPrefix(k.PublicKey().Bytes()) {
+						continue
+					}
 					result.CompareAndSwap(nil, &k)
 					cancel()
 					break
