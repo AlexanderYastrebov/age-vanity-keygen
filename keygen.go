@@ -19,32 +19,34 @@ import (
 )
 
 const usage = `Usage:
-    age-vanity-keygen [-o OUTPUT] PREFIX
+    age-vanity-keygen [-pq=false] [-o OUTPUT] PREFIX
 
 Options:
+    -pq=false                 Generate a classic X25519 key pair, instead of a
+                              post-quantum hybrid ML-KEM-768 + X25519 one.
     -o, --output OUTPUT       Write the result to the file at path OUTPUT.
 	
 
-age-vanity-keygen generates a new vanity X25519 key pair with recipient PREFIX,
-and outputs it to standard output or to the OUTPUT file.
+age-vanity-keygen generates a new vanity post-quantum hybrid ML-KEM-768 + X25519
+key pair with recipient PREFIX, and outputs it to standard output or to the OUTPUT file.
 
 PREFIX can not contain character '1'. It is transformed to lower case,
 characters 'b', 'i' and 'o' are replaced for '6', '7' and '0' respectively.
 
-If an OUTPUT file is specified, the public key is printed to standard error.
-If OUTPUT already exists, it is not overwritten.
+When generating a key, if the output is not going to a terminal, the public key
+is printed to standard error. If OUTPUT already exists, it is not overwritten.
 
 Examples:
 
-    $ age-vanity-keygen 23456
+    $ age-vanity-keygen -o key.txt 23456
+    Found age1pq123456... in 14s after 51031205 attempts (3752894 attempts/s)
+    Public key: age1pq123456[... 1947 more characters ...]
+
+    $ age-vanity-keygen -pq=false 23456
     Found age123456... in 0s after 15855390 attempts (43267922 attempts/s)
     # created: 2025-08-18T18:18:18+02:00
     # public key: age123456gpgacec4alqvqnfdacx6djhx98wzwn4l3eh5q5n5ec2evdsfzn7tn
     AGE-SECRET-KEY-1XRTF5T02CR2HEC29RAH29Y46DPHQ7EAPK5EEPYKTFE3682LPWSCS4CXJSX
-
-    $ age-vanity-keygen -o key.txt 23456
-    Found age123456... in 2s after 74446587 attempts (43327977 attempts/s)
-    Public key: age123456l7nurcmk5xfp5009lu65drh2ull7hghpkd0xlp3f4l7vv4sg8fdga
 `
 
 // Version can be set at link time to override debug.BuildInfo.Main.Version,
@@ -58,11 +60,13 @@ func main() {
 
 	var (
 		versionFlag bool
+		pqFlag      bool
 		outFlag     string
 	)
 
 	flag.BoolVar(&versionFlag, "version", false, "print the version")
 	flag.BoolVar(&versionFlag, "v", false, "print the version")
+	flag.BoolVar(&pqFlag, "pq", true, "generate a post-quantum key pair")
 	flag.StringVar(&outFlag, "o", "", "output to `FILE` (default stdout)")
 	flag.StringVar(&outFlag, "output", "", "output to `FILE` (default stdout)")
 	flag.Parse()
@@ -105,17 +109,22 @@ func main() {
 	if fi, err := out.Stat(); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o004 != 0 {
 		warning("writing secret key to a world-readable file")
 	}
-	generate(out, prefix)
+	generate(out, pqFlag, prefix)
 }
 
-func generate(out *os.File, prefix string) {
-	k, err := generateX25519Identity(prefix)
+func generate(out *os.File, pq bool, prefix string) {
+	g := generateHybridIdentity
+	if !pq {
+		g = generateX25519Identity
+	}
+
+	k, t, err := g(prefix)
 	if err != nil {
 		errorf("internal error: %v", err)
 	}
 
 	fmt.Fprintf(os.Stderr, "Found %s... in %s after %d attempts (%.0f attempts/s)\n",
-		k.prefix, k.elapsed.Round(time.Second), k.attempts, float64(k.attempts)/k.elapsed.Seconds())
+		t.prefix, t.elapsed.Round(time.Second), t.attempts, float64(t.attempts)/t.elapsed.Seconds())
 
 	if !term.IsTerminal(int(out.Fd())) {
 		fmt.Fprintf(os.Stderr, "Public key: %s\n", k.Recipient())
