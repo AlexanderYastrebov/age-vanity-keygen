@@ -30,11 +30,20 @@ type PrefixGenerator struct {
 
 	ncoef int // number of coefficients of t̂[0] to compute, even
 
-	// Only the first ncoef NTT coefficients of sampled polynomials are needed
-	// and they are computed directly as dot products with powers of γ,
-	// see nttPrefix. This is much faster than the full NTT for short prefixes.
-	pw     [][128]int32 // pw[p][m] = gammas[p]^m mod q
-	lo, hi [128]int32   // even and odd coefficients of the sampled polynomial
+	// Only the first ncoef NTT coefficients of sampled polynomials are needed.
+	// They are computed in two stages instead of the full NTT, see nttPrefix.
+	//
+	// The first ncoef/2 coefficient pairs of NTT are the leaves 0..npairs-1 of the
+	// NTT tree, which are descendants of the leftmost node at the level with
+	// leaves 0..nfold-1 (nfold is the smallest power of two >= npairs).
+	// That node corresponds to the modulus X^(2⋅nfold) - c, c = γ₀^nfold.
+	npairs int
+	nfold  int
+	wt     [128]uint64 // wt[m] = cⁱ mod q, i = m / nfold
+	bias   int32       // 2 Σᵢ cⁱ, see nttPrefix
+	gpow   []uint32    // gpow[p*nfold+i] = γₚⁱ mod q, p < npairs, i < nfold
+	acc    [128]uint64
+	fold   [256]fieldElement
 
 	shake256 *sha3.SHAKE
 	shake128 *sha3.SHAKE
@@ -95,62 +104,94 @@ func NewPrefixGenerator(n int) *PrefixGenerator {
 	g.kb[0] = k
 	g.Bytes = g.out[:n]
 
-	g.pw = make([][128]int32, g.ncoef/2)
-	for p := range g.pw {
+	g.npairs = ncoef / 2
+	g.nfold = 1
+	for g.nfold < g.npairs {
+		g.nfold *= 2
+	}
+
+	c := fieldElement(1) // c = γ₀^nfold
+	for range g.nfold {
+		c = fieldMul(c, gammas[0])
+	}
+	x := fieldElement(1)
+	for i := range 128 / g.nfold {
+		for j := range g.nfold {
+			g.wt[g.nfold*i+j] = uint64(x)
+		}
+		g.bias += 2 * int32(x)
+		x = fieldMul(x, c)
+	}
+
+	g.gpow = make([]uint32, g.npairs*g.nfold)
+	for p := range g.npairs {
 		x := fieldElement(1)
-		for m := range g.pw[p] {
-			g.pw[p][m] = int32(x)
+		for i := range g.nfold {
+			g.gpow[p*g.nfold+i] = uint32(x)
 			x = fieldMul(x, gammas[p])
 		}
 	}
 	return g
 }
 
+// cbdPair maps a byte of PRF output to the samples of the two coefficients it
+// encodes, see cbdValue: the even coefficient (low nibble) in the low 32 bits
+// and the odd coefficient (high nibble) in the high 32 bits. Samples are shifted
+// by +2 to be non-negative, which allows to pack two products into one
+// multiplication.
+var cbdPair = func() (t [256]uint64) {
+	for c := range 256 {
+		t[c] = uint64(cbdValue[c&15]+2) | uint64(cbdValue[c>>4]+2)<<32
+	}
+	return
+}()
+
 // cbdValue maps 4 bits to the Dη (η = 2) sample: the sum of the lower two bits
 // minus the sum of the upper two bits.
 var cbdValue = [16]int32{0, 1, 1, 2, -1, 0, 0, 1, -1, 0, 0, 1, -2, -1, -1, 0}
 
 // nttPrefix sets the first ncoef coefficients of dst to the NTT of the polynomial
-// sampled by samplePolyCBD(σ, b).
+// sampled from PRF(σ, b) (FIPS 203, Algorithms 8 and 9).
+//
+// Pair p of NTT coefficients is f mod (X² - γₚ), see FIPS 203, Section 4.3.
+// It is computed in two stages:
+//
+//  1. fold f modulo X^(2⋅nfold) - c: fold[j] = Σᵢ f[j + 2⋅nfold⋅i] cⁱ.
+//     Every sample is used once, i.e. this takes 128 multiplications (two
+//     samples per multiplication) for any prefix length.
+//  2. fold mod (X² - γₚ) for needed p: Σᵢ fold[2i] γₚⁱ and Σᵢ fold[2i+1] γₚⁱ,
+//     i < nfold. This works because X² ≡ γₚ modulo the leaf and the leaf is
+//     a divisor of X^(2⋅nfold) - c.
+//
+// Samples are in [-2, 2] and are shifted by +2 so that each product (f+2)⋅cⁱ
+// is non-negative and a sum of 128 of them is < 2³², i.e. the two halves of
+// a 64-bit accumulator do not interfere. The shift is subtracted afterwards:
+// Σ (f+2)cⁱ - 2 Σ cⁱ = Σ f cⁱ.
 func (g *PrefixGenerator) nttPrefix(dst *nttElement, σ []byte, b byte) {
 	g.prf(σ, b)
 
-	// Coefficients 2m and 2m+1 are the low and high nibbles of byte m.
-	lo, hi := &g.lo, &g.hi
+	nfold := g.nfold
+	acc := &g.acc
+	clear(acc[:nfold])
+	mask := nfold - 1
 	for m, c := range g.cbd[:128] {
-		lo[m] = cbdValue[c&15]
-		hi[m] = cbdValue[c>>4]
+		acc[(m&mask)&127] += cbdPair[c] * g.wt[m]
+	}
+	for j, a := range acc[:nfold] {
+		g.fold[2*j] = reduceSigned(int32(uint32(a)) - g.bias)
+		g.fold[2*j+1] = reduceSigned(int32(a>>32) - g.bias)
 	}
 
-	// NTT coefficients 2p and 2p+1 are the polynomial modulo X² - γₚ, i.e.
-	// Σ f[2m] γₚᵐ and Σ f[2m+1] γₚᵐ (FIPS 203, Section 4.3). Samples are small
-	// so the sums fit into int32 without intermediate reductions.
-	// Two values of p are processed at once to share loads of lo and hi.
-	p := 0
-	for ; p+1 < len(g.pw); p += 2 {
-		pw0, pw1 := &g.pw[p], &g.pw[p+1]
-		var even0, odd0, even1, odd1 int32
-		for m := range pw0 {
-			l, h := lo[m], hi[m]
-			even0 += l * pw0[m]
-			odd0 += h * pw0[m]
-			even1 += l * pw1[m]
-			odd1 += h * pw1[m]
+	// Products are < q², a sum of 128 of them is < 2³¹.
+	for p := range g.npairs {
+		gpow := g.gpow[p*nfold : p*nfold+nfold]
+		var even, odd uint32
+		for i, x := range gpow {
+			even += uint32(g.fold[2*i]) * x
+			odd += uint32(g.fold[2*i+1]) * x
 		}
-		dst[2*p] = reduceSigned(even0)
-		dst[2*p+1] = reduceSigned(odd0)
-		dst[2*p+2] = reduceSigned(even1)
-		dst[2*p+3] = reduceSigned(odd1)
-	}
-	if p < len(g.pw) {
-		pw := &g.pw[p]
-		var even, odd int32
-		for m := range pw {
-			even += lo[m] * pw[m]
-			odd += hi[m] * pw[m]
-		}
-		dst[2*p] = reduceSigned(even)
-		dst[2*p+1] = reduceSigned(odd)
+		dst[2*p] = fieldElement(even % q)
+		dst[2*p+1] = fieldElement(odd % q)
 	}
 }
 
