@@ -163,10 +163,24 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
+			seed := make([]byte, 32)
+			rand.Read(seed)
+			incSeed := func() {
+				for i, b := range seed {
+					if b != 0xff {
+						seed[i]++
+						break
+					} else {
+						seed[i] = 0
+					}
+				}
+			}
 			var attempts uint64
 			for ctx.Err() == nil {
 				attempts++
-				k, err := hpke.MLKEM768X25519().GenerateKey()
+				incSeed()
+
+				k, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
 				if err != nil {
 					continue
 				}
