@@ -198,7 +198,7 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 				g.Generate(seed)
 				if hasPrefix(g.Bytes) {
 					k, err := hpke.MLKEM768X25519().NewPrivateKey(seed)
-					if err != nil || !hasPrefix(k.PublicKey().Bytes()) {
+					if err != nil {
 						continue
 					}
 					result.CompareAndSwap(nil, &k)
