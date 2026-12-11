@@ -89,7 +89,7 @@ func TestPrefixGeneratorNoAllocs(t *testing.T) {
 }
 
 func BenchmarkPrefixGenerator(b *testing.B) {
-	for _, n := range []int{3, 8, 384} {
+	for _, n := range []int{4, 8, 384} {
 		b.Run("n="+strconv.Itoa(n), func(b *testing.B) {
 			g := NewPrefixGenerator(n)
 			seed := testSeed(1)

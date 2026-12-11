@@ -30,6 +30,12 @@ type PrefixGenerator struct {
 
 	ncoef int // number of coefficients of t̂[0] to compute, even
 
+	// Only the first ncoef NTT coefficients of sampled polynomials are needed
+	// and they are computed directly as dot products with powers of γ,
+	// see nttPrefix. This is much faster than the full NTT for short prefixes.
+	pw     [][128]int32 // pw[p][m] = gammas[p]^m mod q
+	lo, hi [128]int32   // even and odd coefficients of the sampled polynomial
+
 	shake256 *sha3.SHAKE
 	shake128 *sha3.SHAKE
 	sha3512  *sha3.SHA3
@@ -88,7 +94,71 @@ func NewPrefixGenerator(n int) *PrefixGenerator {
 	}
 	g.kb[0] = k
 	g.Bytes = g.out[:n]
+
+	g.pw = make([][128]int32, g.ncoef/2)
+	for p := range g.pw {
+		x := fieldElement(1)
+		for m := range g.pw[p] {
+			g.pw[p][m] = int32(x)
+			x = fieldMul(x, gammas[p])
+		}
+	}
 	return g
+}
+
+// cbdValue maps 4 bits to the Dη (η = 2) sample: the sum of the lower two bits
+// minus the sum of the upper two bits.
+var cbdValue = [16]int32{0, 1, 1, 2, -1, 0, 0, 1, -1, 0, 0, 1, -2, -1, -1, 0}
+
+// nttPrefix sets the first ncoef coefficients of dst to the NTT of the polynomial
+// sampled by samplePolyCBD(σ, b).
+func (g *PrefixGenerator) nttPrefix(dst *nttElement, σ []byte, b byte) {
+	g.prf(σ, b)
+
+	// Coefficients 2m and 2m+1 are the low and high nibbles of byte m.
+	lo, hi := &g.lo, &g.hi
+	for m, c := range g.cbd[:128] {
+		lo[m] = cbdValue[c&15]
+		hi[m] = cbdValue[c>>4]
+	}
+
+	// NTT coefficients 2p and 2p+1 are the polynomial modulo X² - γₚ, i.e.
+	// Σ f[2m] γₚᵐ and Σ f[2m+1] γₚᵐ (FIPS 203, Section 4.3). Samples are small
+	// so the sums fit into int32 without intermediate reductions.
+	// Two values of p are processed at once to share loads of lo and hi.
+	p := 0
+	for ; p+1 < len(g.pw); p += 2 {
+		pw0, pw1 := &g.pw[p], &g.pw[p+1]
+		var even0, odd0, even1, odd1 int32
+		for m := range pw0 {
+			l, h := lo[m], hi[m]
+			even0 += l * pw0[m]
+			odd0 += h * pw0[m]
+			even1 += l * pw1[m]
+			odd1 += h * pw1[m]
+		}
+		dst[2*p] = reduceSigned(even0)
+		dst[2*p+1] = reduceSigned(odd0)
+		dst[2*p+2] = reduceSigned(even1)
+		dst[2*p+3] = reduceSigned(odd1)
+	}
+	if p < len(g.pw) {
+		pw := &g.pw[p]
+		var even, odd int32
+		for m := range pw {
+			even += lo[m] * pw[m]
+			odd += hi[m] * pw[m]
+		}
+		dst[2*p] = reduceSigned(even)
+		dst[2*p+1] = reduceSigned(odd)
+	}
+}
+
+// reduceSigned reduces a value -q*q < v < q*q modulo q.
+func reduceSigned(v int32) fieldElement {
+	r := v % q
+	r += (r >> 31) & q
+	return fieldElement(r)
 }
 
 // Generate computes the prefix of the ML-KEM-768 encapsulation key for the
@@ -109,10 +179,10 @@ func (g *PrefixGenerator) Generate(seed []byte) {
 
 	var N byte
 	for i := range g.s {
-		g.s[i] = ntt(g.samplePolyCBD(σ, N))
+		g.nttPrefix(&g.s[i], σ, N)
 		N++
 	}
-	g.e = ntt(g.samplePolyCBD(σ, N))
+	g.nttPrefix(&g.e, σ, N)
 
 	// t[0] = e[0] + Σ A[0][j] ◦ s[j], limited to the first ncoef coefficients.
 	ncoef := g.ncoef
@@ -139,26 +209,13 @@ func (g *PrefixGenerator) Generate(seed []byte) {
 	}
 }
 
-// samplePolyCBD draws a ringElement from the Dη distribution, η = 2,
-// according to FIPS 203, Algorithm 8 and Definition 4.3.
-func (g *PrefixGenerator) samplePolyCBD(σ []byte, b byte) ringElement {
+// prf fills g.cbd with PRF₂(σ, b) = SHAKE256(σ‖b, 8⋅64⋅η), η = 2.
+func (g *PrefixGenerator) prf(σ []byte, b byte) {
 	g.ij[0] = b
 	g.shake256.Reset()
 	g.shake256.Write(σ)
 	g.shake256.Write(g.ij[:1])
 	g.shake256.Read(g.cbd[:])
-
-	// SamplePolyCBD simply draws four (2η) bits for each coefficient, and adds
-	// the first two and subtracts the last two.
-	var f ringElement
-	for i := 0; i < n; i += 2 {
-		b := g.cbd[i/2]
-		b_7, b_6, b_5, b_4 := b>>7, b>>6&1, b>>5&1, b>>4&1
-		b_3, b_2, b_1, b_0 := b>>3&1, b>>2&1, b>>1&1, b&1
-		f[i] = fieldSub(fieldElement(b_0+b_1), fieldElement(b_2+b_3))
-		f[i+1] = fieldSub(fieldElement(b_4+b_5), fieldElement(b_6+b_7))
-	}
-	return f
 }
 
 // sampleNTTPrefix draws the first ncoef coefficients of g.a from the XOF
