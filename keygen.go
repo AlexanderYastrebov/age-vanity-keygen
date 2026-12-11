@@ -39,10 +39,10 @@ is printed to standard error. If OUTPUT already exists, it is not overwritten.
 Examples:
 
     $ age-vanity-keygen 2345
-    Found age1pq12345... in 12s after 573076 attempts (46409 attempts/s)
+    Found age1pq12345... in 4s after 330196 attempts (75654 attempts/s)
     # created: 2026-12-10T23:01:22+01:00
-    # public key: age1pq12345e[... 1947 more characters ...]
-    AGE-SECRET-KEY-PQ-1U5WQ3H0PTTZKW4G9HDM5TEGQQ9MHHNU438KF6LA4KEDYXNHSP62SXAGW3D
+    # public key: age1pq12345c[... 1947 more characters ...]
+    AGE-SECRET-KEY-PQ-1MLTLWF7ZUTWXTDANZQGAZL3T0X2LW85XR0JNAWDQNUQGMJRWQ6UQ0WYXUP
 
     $ age-vanity-keygen -pq=false 23456
     Found age123456... in 0s after 15855390 attempts (43267922 attempts/s)

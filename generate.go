@@ -147,10 +147,12 @@ func (i *hybridIdentity) String() string {
 }
 
 func generateHybridIdentity(prefix string) (identity, *timing, error) {
-	prefix, _, _, err := decodePrefix("age1pq", prefix)
+	prefix, prefixBytes, bits, err := decodePrefix("age1pq", prefix)
 	if err != nil {
 		return nil, nil, err
 	}
+
+	hasPrefix := vanity25519.HasPrefixBits(prefixBytes, bits)
 
 	start := time.Now()
 
@@ -185,8 +187,7 @@ func generateHybridIdentity(prefix string) (identity, *timing, error) {
 					continue
 				}
 
-				s, _ := bech32.Encode("age1pq", k.PublicKey().Bytes())
-				if strings.HasPrefix(s, prefix) {
+				if hasPrefix(k.PublicKey().Bytes()) {
 					result.CompareAndSwap(nil, &k)
 					cancel()
 					break
